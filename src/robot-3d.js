@@ -177,7 +177,7 @@ export async function mount(stage) {
   }
 
   // 347 CAD parts, one draw call per material per group: the shadow pass stays cheap too
-  const merge = (group) => {
+  const merge = (group, extra) => {
     const parts = [];
     group.traverse((o) => { if (o.isMesh) parts.push(o); });
     const buckets = new Map();
@@ -188,6 +188,8 @@ export async function mount(stage) {
         if (name !== 'position' && name !== 'normal') g.deleteAttribute(name);
       }
       g.applyMatrix4(o.matrix);
+      if (o.userData.extra) g.applyMatrix4(o.userData.extra);
+      if (extra) g.applyMatrix4(extra);
       const key = o.material.uuid;
       if (!buckets.has(key)) buckets.set(key, { mat: o.material, geos: [] });
       buckets.get(key).geos.push(g);
@@ -203,7 +205,30 @@ export async function mount(stage) {
       group.add(mesh);
     }
   };
-  for (const g of [groups.base, groups.arch, groups.tray, groups.pi, ...groups.wheels]) merge(g);
+  // The CAD has every wheel parallel to one side. On the real robot each wheel faces
+  // out along the diagonal it sits on, so each wheel is yawed about its own axle centre.
+  const yawAbout = (cx, cz) => new THREE.Matrix4()
+    .makeTranslation(cx, 0, cz)
+    .multiply(new THREE.Matrix4().makeRotationY(Math.atan2(cx, cz)))
+    .multiply(new THREE.Matrix4().makeTranslation(-cx, 0, -cz));
+  // The CAD also leaves the gearmotors on the two chassis axes; each one is turned
+  // in place so its shaft points at the wheel it drives, without leaving the chassis.
+  for (const m of meshes) {
+    if (!/^combine1/i.test(m.name)) continue;
+    const w = nearestWheel(m.c);
+    const phi = Math.atan2(w.x - m.c.x, w.z - m.c.z);
+    const beta = m.s.x > m.s.z ? Math.PI / 2 : 0;
+    m.o.userData.extra = new THREE.Matrix4()
+      .makeTranslation(m.c.x, 0, m.c.z)
+      .multiply(new THREE.Matrix4().makeRotationY(phi - beta))
+      .multiply(new THREE.Matrix4().makeTranslation(-m.c.x, 0, -m.c.z));
+  }
+
+  merge(groups.base);
+  merge(groups.arch);
+  merge(groups.tray);
+  merge(groups.pi);
+  groups.wheels.forEach((g, i) => merge(g, yawAbout(centres[i].x, centres[i].z)));
 
 
   // The CAD leaves the Pi tilted on its bracket. Lay the board flat, about its own centre,
